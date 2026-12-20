@@ -11,6 +11,10 @@ license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [{ name = "PhysMat Lab", email = "hello@physmatlab.com" }]
 
+[project.urls]
+Homepage = "https://physmatlab.com/wish.html"
+Repository = "https://github.com/physmat-lab/blackbox-node-bridge"
+
 [project.scripts]
 blackbox-bridge = "blackbox_node_bridge.cli:main"
 
