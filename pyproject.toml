@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blackbox-node-bridge"
+version = "0.1.0"
+description = "Zero-dependency local Ed25519 black-box gateway CLI for verifiable orthogonal algorithm exchanges."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "PhysMat Lab", email = "hello@physmatlab.com" }]
+
+[project.scripts]
+blackbox-bridge = "blackbox_node_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
