@@ -35,6 +35,24 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--example", choices=sorted(bridge.DEMO_EXAMPLES.keys()), default="dev_slim")
     p_srv.add_argument("--port", type=int, default=8765)
 
+    p_conn = sub.add_parser("connect", help="One-command NAT HTTPS tunnel + Ed25519 black-box node registration.")
+    p_conn.add_argument("--key", required=True)
+    p_conn.add_argument("--example", choices=sorted(bridge.DEMO_EXAMPLES.keys()), default="optics_jade")
+    p_conn.add_argument("--creator", required=True)
+    p_conn.add_argument("--api", default="https://api.physmatlab.com")
+    p_conn.add_argument("--port", type=int, default=0)
+    p_conn.add_argument("--node-id", default=None)
+    p_conn.add_argument("--referred-by", default="")
+    p_conn.add_argument("--public-url", default="")
+    p_conn.add_argument("--cloudflared-bin", default="cloudflared")
+    p_conn.add_argument("--dry-run", action="store_true")
+
+    p_aid = sub.add_parser("sign-aid", help="Emit zero-login Ed25519 .aid HTTP authentication headers.")
+    p_aid.add_argument("--key", required=True)
+    p_aid.add_argument("--method", default="POST")
+    p_aid.add_argument("--path", required=True)
+    p_aid.add_argument("--body", default="")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "init-key":
@@ -82,6 +100,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"[blackbox-bridge] Listening on http://127.0.0.1:{srv.server_address[1]}/invoke (source stays local)")
         srv.serve_forever()
+        return 0
+
+    if args.cmd == "connect":
+        summary = bridge.connect_and_serve(
+            key_path=args.key,
+            example_key=args.example,
+            creator_handle=args.creator,
+            api_origin=args.api,
+            port=args.port,
+            node_id=args.node_id,
+            referred_by=args.referred_by,
+            public_url=args.public_url,
+            cloudflared_bin=args.cloudflared_bin,
+            dry_run=args.dry_run,
+            serve_forever=not args.dry_run,
+        )
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0 if summary.get("ok") else 2
+
+    if args.cmd == "sign-aid":
+        seed_hex, pub_hex = bridge.load_or_create_keyfile(args.key)
+        headers = bridge.build_aid_headers(seed_hex, pub_hex, args.method, args.path, args.body)
+        print(json.dumps(headers, ensure_ascii=False, indent=2))
         return 0
 
     return 1

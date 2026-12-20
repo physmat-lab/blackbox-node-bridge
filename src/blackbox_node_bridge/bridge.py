@@ -6,7 +6,14 @@ import hashlib
 import json
 import math
 import secrets
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 
 _P = (1 << 255) - 19
@@ -357,3 +364,217 @@ def make_loopback_server(
             self.wfile.write(body)
 
     return ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+
+
+# --- P1: Zero-Login .aid Signing & Zero-Public-IP NAT Tunnel Bridge ---
+
+_URL_TERMINATORS = set(" \t\r\n\"'|<>()[]{};,")
+
+
+def parse_quick_tunnel_url(line: str) -> str:
+    """Zero-regex extraction of https://<sub-domain>.trycloudflare.com from cloudflared output."""
+    text = str(line or "")
+    marker = "https://"
+    start = text.find(marker)
+    while start >= 0:
+        end = start + len(marker)
+        while end < len(text) and text[end] not in _URL_TERMINATORS:
+            end += 1
+        candidate = text[start:end].rstrip("./")
+        host = candidate[len(marker):].split("/", 1)[0].lower()
+        if host.endswith(".trycloudflare.com") and len(host) > len(".trycloudflare.com"):
+            return f"https://{host}"
+        start = text.find(marker, start + len(marker))
+    return ""
+
+
+def build_aid_headers(
+    seed_hex: str,
+    pubkey_hex: str,
+    method: str,
+    path: str,
+    body_text: str = "",
+    ts_ms: int | None = None,
+) -> dict[str, str]:
+    """Generate RFC 8032 Ed25519 zero-login .aid authentication headers matching cloud_worker/src/aid_auth.mjs."""
+    ts_val = int(time.time() * 1000) if ts_ms is None else int(ts_ms)
+    body_hash = sha256_hex(str(body_text or ""))
+    msg = f"AID_V1|{str(method or 'POST').upper()}|{str(path or '/')}|{ts_val}|{body_hash}"
+    sig_hex = sign_ed25519_hex(seed_hex, msg)
+    return {
+        "X-Wish-PubKey": str(pubkey_hex).lower(),
+        "X-Wish-Ts": str(ts_val),
+        "X-Wish-Sig": sig_hex,
+    }
+
+
+def start_cloudflared_tunnel(
+    local_port: int,
+    timeout_s: float = 20.0,
+    cloudflared_bin: str = "cloudflared",
+) -> tuple[subprocess.Popen[str], str]:
+    """Launch a zero-config Cloudflare Quick Tunnel exposing 127.0.0.1:<local_port> over public HTTPS."""
+    cmd = [cloudflared_bin, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{int(local_port)}"]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            "cloudflared binary not found. Install once (winget install Cloudflare.cloudflared "
+            "or brew install cloudflared) or pass --public-url https://<your-host>/invoke."
+        ) from exc
+
+    found: dict[str, str] = {"url": ""}
+    lines_seen: list[str] = []
+
+    def _reader() -> None:
+        if proc.stdout is None:
+            return
+        for raw_line in proc.stdout:
+            lines_seen.append(raw_line.strip())
+            if not found["url"]:
+                url = parse_quick_tunnel_url(raw_line)
+                if url:
+                    found["url"] = url
+
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
+    deadline = time.monotonic() + max(1.0, float(timeout_s))
+    while time.monotonic() < deadline:
+        if found["url"]:
+            return proc, found["url"]
+        if proc.poll() is not None:
+            break
+        time.sleep(0.05)
+
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    tail = " | ".join(lines_seen[-4:])
+    raise TimeoutError(f"cloudflared did not emit trycloudflare.com URL within {timeout_s}s ({tail})")
+
+
+def post_json_signed(
+    api_url: str,
+    payload: dict[str, Any],
+    seed_hex: str,
+    pubkey_hex: str,
+    timeout_s: float = 15.0,
+) -> tuple[int, dict[str, Any]]:
+    """Send an Ed25519 .aid-authenticated JSON POST request using stdlib urllib only."""
+    body_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    parsed = urllib.parse.urlparse(api_url)
+    path = parsed.path or "/"
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "WishEngine-BlackboxBridge/6.1",
+        **build_aid_headers(seed_hex, pubkey_hex, "POST", path, body_text),
+    }
+    req = urllib.request.Request(api_url, data=body_text.encode("utf-8"), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return int(resp.status), json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            data = json.loads(raw) if raw else {"error": str(err)}
+        except json.JSONDecodeError:
+            data = {"error": raw or str(err)}
+        return int(err.code), data
+
+
+def load_or_create_keyfile(key_path: str) -> tuple[str, str]:
+    p = Path(key_path)
+    if p.exists():
+        kdata = json.loads(p.read_text(encoding="utf-8"))
+        return str(kdata["ed25519_seed_hex"]), str(kdata["ed25519_pubkey_hex"])
+    seed_hex, pub_hex = generate_keypair_hex()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        json.dumps({"ed25519_seed_hex": seed_hex, "ed25519_pubkey_hex": pub_hex}, indent=2),
+        encoding="utf-8",
+    )
+    return seed_hex, pub_hex
+
+
+def connect_and_serve(
+    *,
+    key_path: str,
+    example_key: str,
+    creator_handle: str,
+    api_origin: str = "https://api.physmatlab.com",
+    port: int = 0,
+    node_id: str | None = None,
+    referred_by: str = "",
+    public_url: str = "",
+    cloudflared_bin: str = "cloudflared",
+    dry_run: bool = False,
+    serve_forever: bool = True,
+) -> dict[str, Any]:
+    """One-command creator onboarding: loopback server -> NAT HTTPS tunnel -> signed cloud registration."""
+    seed_hex, pub_hex = load_or_create_keyfile(key_path)
+    spec = DEMO_EXAMPLES[example_key]
+    nid = node_id or spec["node_id"]
+    srv = make_loopback_server(seed_hex, pub_hex, nid, spec["handler"], port=port)
+    actual_port = int(srv.server_address[1])
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+
+    tunnel_proc: subprocess.Popen[str] | None = None
+    try:
+        if public_url.strip():
+            base = public_url.strip().rstrip("/")
+            endpoint_url = base if base.endswith("/invoke") else f"{base}/invoke"
+        else:
+            tunnel_proc, tunnel_base = start_cloudflared_tunnel(actual_port, cloudflared_bin=cloudflared_bin)
+            endpoint_url = f"{tunnel_base.rstrip('/')}/invoke"
+
+        reg_payload = build_signed_registration(
+            seed_hex,
+            pub_hex,
+            example_key,
+            creator_handle,
+            endpoint_url,
+            node_id=nid,
+            referred_by=referred_by,
+        )
+        reg_status = 0
+        reg_response: dict[str, Any] = {"dry_run": True}
+        if not dry_run:
+            register_url = f"{api_origin.rstrip('/')}/v1/exchange/nodes/register"
+            reg_status, reg_response = post_json_signed(register_url, reg_payload, seed_hex, pub_hex)
+
+        summary = {
+            "ok": dry_run or (200 <= reg_status < 300),
+            "node_id": nid,
+            "local_url": f"http://127.0.0.1:{actual_port}/invoke",
+            "public_endpoint_url": endpoint_url,
+            "ed25519_pubkey": pub_hex,
+            "registration_status": reg_status,
+            "registration_response": reg_response,
+            "registration_payload": reg_payload,
+        }
+        if serve_forever and not dry_run:
+            try:
+                while True:
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                pass
+        return summary
+    finally:
+        if not serve_forever or dry_run:
+            srv.shutdown()
+            srv.server_close()
+            if tunnel_proc is not None:
+                try:
+                    tunnel_proc.terminate()
+                except OSError:
+                    pass
