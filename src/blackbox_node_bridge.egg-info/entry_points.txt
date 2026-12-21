@@ -1,0 +1,2 @@
+[console_scripts]
+blackbox-bridge = blackbox_node_bridge.cli:main

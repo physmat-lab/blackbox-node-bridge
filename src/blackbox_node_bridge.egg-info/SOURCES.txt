@@ -1,0 +1,12 @@
+LICENSE
+README.md
+pyproject.toml
+src/blackbox_node_bridge/__init__.py
+src/blackbox_node_bridge/bridge.py
+src/blackbox_node_bridge/cli.py
+src/blackbox_node_bridge.egg-info/PKG-INFO
+src/blackbox_node_bridge.egg-info/SOURCES.txt
+src/blackbox_node_bridge.egg-info/dependency_links.txt
+src/blackbox_node_bridge.egg-info/entry_points.txt
+src/blackbox_node_bridge.egg-info/top_level.txt
+tests/test_bridge.py
