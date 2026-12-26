@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blackbox-node-bridge"
-version = "0.1.1"
+version = "0.1.2"
 description = "Zero-dependency local Ed25519 black-box gateway CLI for verifiable orthogonal algorithm exchanges."
 readme = "README.md"
 license = { text = "MIT" }
