@@ -26,3 +26,10 @@ python -m blackbox_node_bridge.cli sign-register --key ./my_node_key.json --exam
 # 4. 启动仅监听 127.0.0.1 的本地签章黑盒微服务
 python -m blackbox_node_bridge.cli serve --key ./my_node_key.json --example dev_slim --port 8765
 ```
+---
+
+## Hosted Zero-Login MCP, Base Mainnet x402 & PhysMat Lab Commercial Suite
+
+- **Remote MCP Gateway (Zero Login Free Tier)**: `https://api.physmatlab.com/mcp` — [Live Sandbox & Setup](https://physmatlab.com/mcp.html?utm_source=github&utm_medium=readme&utm_campaign=blackbox-node-bridge)
+- **Official Base Mainnet x402 Signal Mesh**: [`https://api.physmatlab.com/.well-known/x402.json`](https://api.physmatlab.com/.well-known/x402.json) (PayAI gasless EIP-3009 USDC, `.05–.25/call` + 5 free live samples)
+- **Commercial Licensing & Custom Pipelines**: [Pricing ($19–,500)](https://physmatlab.com/pricing.html?utm_source=github&utm_medium=readme&utm_campaign=blackbox-node-bridge) · [Enterprise NDA & 4-Modality Data](https://physmatlab.com/enterprise.html?utm_source=github&utm_medium=readme&utm_campaign=blackbox-node-bridge)
